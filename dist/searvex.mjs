@@ -647,11 +647,11 @@ function expandIPv6(ip) {
   const halves = addr.split("::");
   if (halves.length > 2) return null;
   const head = halves[0] ? halves[0].split(":") : [];
-  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
-  const missing = 8 - head.length - tail.length;
+  const tail2 = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const missing = 8 - head.length - tail2.length;
   if (halves.length === 1 && missing !== 0) return null;
   if (missing < 0) return null;
-  const groups = [...head, ...Array(halves.length === 2 ? missing : 0).fill("0"), ...tail];
+  const groups = [...head, ...Array(halves.length === 2 ? missing : 0).fill("0"), ...tail2];
   const out = groups.map((g) => parseInt(g, 16));
   if (out.length !== 8 || out.some((g) => Number.isNaN(g) || g < 0 || g > 65535)) return null;
   return out;
@@ -37088,6 +37088,7 @@ function primaryTag(lang) {
 }
 
 // src/analyze/technical.ts
+var SLOW_TTFB_MS = 800;
 var ISO639_1 = new Set(
   "aa ab ae af ak am an ar as av ay az ba be bg bh bi bm bn bo br bs ca ce ch co cr cs cu cv cy da de dv dz ee el en eo es et eu fa ff fi fj fo fr fy ga gd gl gn gu gv ha he hi ho hr ht hu hy hz ia id ie ig ii ik io is it iu ja jv ka kg ki kj kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv mg mh mi mk ml mn mr ms mt my na nb nd ne ng nl nn no nr nv ny oc oj om or os pa pi pl ps pt qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so sq sr ss st su sv sw ta te tg th ti tk tl tn to tr ts tt tw ty ug uk ur uz ve vi vo wa wo xh yi yo za zh zu".split(" ")
 );
@@ -37261,7 +37262,7 @@ function runTechnicalChecks(ctx, sink) {
       if (mixed.length) sink.emit("https.mixed-content", { url: p.url, observed: `${mixed.length} resource(s), e.g. ${mixed[0]}` });
     }
     const ttfb = p.ttfbMs ?? p.timingMs;
-    if (ttfb > 800 && !p.redirects.length) sink.emit("perf.slow-ttfb", { url: p.url, observed: `TTFB ${ttfb} ms (single sample from the crawler's location; full response ${p.timingMs} ms)` });
+    if (ttfb > SLOW_TTFB_MS && !p.redirects.length) sink.emit("perf.slow-ttfb", { url: p.url, observed: `TTFB ${ttfb} ms (${p.ttfbSamples && p.ttfbSamples.length > 1 ? `fastest of ${p.ttfbSamples.length} samples` : "single sample"} from the crawler's location; full response ${p.timingMs} ms)` });
     if (p.bytes > 10 * 1024 && !p.headers["content-encoding"]) sink.emit("perf.no-compression", { url: p.url, observed: `${Math.round(p.bytes / 1024)} KB uncompressed` });
     const path28 = new URL(p.finalUrl).pathname;
     if (path28.includes("_") && !p.foundOn?.startsWith("sitemap")) sink.emit("url.underscores", { url: p.url });
@@ -37396,6 +37397,92 @@ function checkFacetsAndPagination(ctx, sink) {
     const cn = pageNumber(canon);
     const sameSeries = new URL(canon).pathname.replace(/\/(?:page|sayfa|seite)\/\d+\/?$/i, "/").replace(/\/$/, "") === new URL(p.finalUrl).pathname.replace(/\/(?:page|sayfa|seite)\/\d+\/?$/i, "/").replace(/\/$/, "");
     if (sameSeries && (cn === null || cn === 1)) sink.emit("pagination.canonical-to-first", { url: p.url, observed: `page ${n} \u2192 canonical ${canon}` });
+  }
+}
+
+// src/analyze/facts.ts
+var EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
+var tail = (s) => s.replace(/\D/g, "").slice(-9);
+function contactMismatch(link) {
+  const scheme = /^(tel|mailto):/i.exec(link.href)?.[1]?.toLowerCase();
+  if (!scheme) return null;
+  let target = link.href.slice(scheme.length + 1).split("?")[0];
+  try {
+    target = decodeURIComponent(target);
+  } catch {
+  }
+  if (scheme === "mailto") {
+    const shown2 = link.text.match(EMAIL) ?? [];
+    const to = target.toLowerCase().match(EMAIL) ?? [];
+    if (shown2.length !== 1 || !to.length || to.includes(shown2[0].toLowerCase())) return null;
+    return { shows: shown2[0], leads: to[0] };
+  }
+  const shown = link.text.match(/\+?\(?\d[\d\s().\/-]{7,}\d/g) ?? [];
+  if (shown.length !== 1 || /ext|dahili|x\d/i.test(link.text)) return null;
+  if (shown[0].replace(/\D/g, "").length > 14) return null;
+  const a = tail(shown[0]);
+  const b = tail(target);
+  if (a.length < 9 || b.length < 9 || a === b) return null;
+  return { shows: shown[0].trim(), leads: target };
+}
+var CURRENCY2 = [["TRY", "\u20BA|TL|TRY"], ["EUR", "\u20AC|EUR"], ["USD", "US\\$|\\$|USD"], ["GBP", "\xA3|GBP"]];
+function amountOf(raw) {
+  let s = raw.replace(/[\s\u00a0\u202f']/g, "");
+  const decimal = /[.,](\d{1,2})$/.exec(s);
+  const cents = decimal ? decimal[1].padEnd(2, "0") : "00";
+  if (decimal) s = s.slice(0, -decimal[0].length);
+  if (!/^\d{1,3}(?:[.,]\d{3})*$|^\d+$/.test(s)) return null;
+  return Number(s.replace(/[.,]/g, "")) * 100 + Number(cents);
+}
+function pricesOf(text4) {
+  const out = /* @__PURE__ */ new Map();
+  const number = "\\d{1,3}(?:[.,\\s\\u00a0\\u202f]\\d{3})+(?:[.,]\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?";
+  for (const [code, sign] of CURRENCY2) {
+    const re = new RegExp(`(?:${sign})\\s?(${number})(?![\\d%])|(?<![\\d.,])(${number})\\s?(?:${sign})(?![\\p{L}\\d])`, "gu");
+    const found = [...text4.matchAll(re)].map((m) => amountOf(m[1] ?? m[2])).filter((n) => n !== null);
+    if (found.length) out.set(code, found);
+  }
+  return out;
+}
+function priceDifference(a, b) {
+  for (const [currency, one] of a) {
+    const two = b.get(currency);
+    if (!two || two.length !== one.length || one.length < 2 || one.length > 60) continue;
+    const x = [...one].sort((m, n) => m - n);
+    const y = [...two].sort((m, n) => m - n);
+    const left = [...x];
+    const right = [];
+    for (const v of y) {
+      const i = left.indexOf(v);
+      if (i >= 0) left.splice(i, 1);
+      else right.push(v);
+    }
+    if (left.length && left.length <= x.length / 2) return { currency, a: left[0], b: right[0] };
+  }
+  return null;
+}
+var money = (cents, currency) => `${(cents / 100).toFixed(2).replace(/\.00$/, "")} ${currency}`;
+function runFactChecks(ctx, sink) {
+  const compared = /* @__PURE__ */ new Set();
+  for (const p of ctx.htmlPages) {
+    const f = factsOf(p);
+    if (!f || p.status !== 200) continue;
+    for (const link of f.links) {
+      const m = contactMismatch(link);
+      if (m) sink.emit("links.contact-mismatch", { url: p.url, observed: `shows ${m.shows}, but the link leads to ${m.leads}` });
+    }
+    const self = normalizeUrl(p.url);
+    for (const h of f.hreflang) {
+      const target = normalizeUrl(h.href);
+      const other = target && target !== self ? ctx.byUrl.get(target) : void 0;
+      const g = other && other.status === 200 && !other.redirects.length ? factsOf(other) : void 0;
+      if (!other || !g || f.lang === g.lang) continue;
+      const pair = [p.url, other.url].sort().join(" ");
+      if (compared.has(pair)) continue;
+      compared.add(pair);
+      const d = priceDifference(pricesOf(mainTextOf(ctx, f)), pricesOf(mainTextOf(ctx, g)));
+      if (d) sink.emit("content.price-differs", { url: p.url, observed: `${money(d.a, d.currency)} here, ${money(d.b, d.currency)} on ${other.url}` });
+    }
   }
 }
 
@@ -38621,9 +38708,23 @@ async function probeLocaleAdaptive(startUrl, opts, sink) {
     const res = await safeFetch(startUrl, { ...opts, headers, maxBytes: 2 * 1024 * 1024 });
     if (res.error || res.status !== 200) return;
     const f = extractPage(res.body, res.finalUrl);
-    seen.push({ label, sig: [res.finalUrl, f.lang ?? "", f.canonical ?? "", f.title ?? ""].join("|"), detail: `${label}: ${res.finalUrl !== startUrl ? `\u2192 ${res.finalUrl}, ` : ""}lang=${f.lang ?? "none"}, title="${(f.title ?? "").slice(0, 50)}"` });
+    seen.push({ label, url: res.finalUrl, sig: [f.lang ?? "", f.canonical ?? "", f.title ?? ""].join("|"), detail: `${label}: ${res.finalUrl !== startUrl ? `\u2192 ${res.finalUrl}, ` : ""}lang=${f.lang ?? "none"}, title="${(f.title ?? "").slice(0, 50)}"` });
   }
-  if (new Set(seen.map((s) => s.sig)).size > 1) sink.emit("lang.locale-adaptive", { url: startUrl, observed: `server responds differently by Accept-Language \u2014 ${seen.map((s) => s.detail).join("; ")}` });
+  const switches = seen.some((a) => seen.some((b) => a.url === b.url && a.sig !== b.sig));
+  if (switches) sink.emit("lang.locale-adaptive", { url: startUrl, observed: `server responds differently by Accept-Language \u2014 ${seen.map((s) => s.detail).join("; ")}` });
+}
+var SLOW_PAGES = 8;
+var SLOW_SAMPLES = 2;
+async function remeasureSlowPages(pages, opts) {
+  const slow = [...pages].filter((p) => p.status === 200 && !p.redirects.length && (p.ttfbMs ?? 0) > SLOW_TTFB_MS).slice(0, SLOW_PAGES);
+  for (const p of slow) {
+    p.ttfbSamples = [p.ttfbMs];
+    for (let i = 0; i < SLOW_SAMPLES; i++) {
+      const res = await safeFetch(p.url, { ...opts, maxBytes: 2 * 1024 * 1024 });
+      if (!res.error && res.status === 200 && res.ttfbMs !== void 0) p.ttfbSamples.push(res.ttfbMs);
+    }
+    p.ttfbMs = Math.min(...p.ttfbSamples);
+  }
 }
 async function probeHostVariants(startUrl, opts, sink) {
   const u = new URL(startUrl);
@@ -38729,9 +38830,11 @@ async function analyzeCrawl(result, kb, opts = {}) {
   if (opts.probes !== false && !interrupted) {
     await probeHostVariants(result.startUrl, netOpts, sink);
     await probeLocaleAdaptive(result.startUrl, netOpts, sink);
+    await remeasureSlowPages(result.pages, netOpts);
     llms = await probeLlmsTxt(result.origin, netOpts);
   }
   runTechnicalChecks(ctx, sink);
+  runFactChecks(ctx, sink);
   if (launch2) emitLaunchNoindex(ctx, launch2.noindex, sink);
   const geo = runGeoChecks(ctx, sink, llms);
   const content = runContentChecks(ctx, sink);
@@ -39753,6 +39856,7 @@ var RULES_TR = {
   "canonical.http-https": { title: "HTTP s\xFCr\xFCm\xFC HTTPS\u2019e y\xF6nlendirmiyor", fix: "T\xFCm http:// URL\u2019lerini 301/308 ile https:// adresine y\xF6nlendirin." },
   "canonical.www-duplicate": { title: "www ve www\u2019siz s\xFCr\xFCmler ikisi de i\xE7erik sunuyor", fix: "Bir host se\xE7in ve di\u011Ferini 301 ile y\xF6nlendirin." },
   "pagination.canonical-to-first": { title: "Sayfaland\u0131r\u0131lm\u0131\u015F sayfalar ilk sayfaya canonical veriyor", fix: "Her sayfaland\u0131r\u0131lm\u0131\u015F sayfay\u0131 kendine canonical yap\u0131n ve sayfalar\u0131 s\u0131rayla (ve ilk sayfaya geri) ba\u011Flay\u0131n." },
+  "content.price-differs": { title: "Sayfan\u0131n dil s\xFCr\xFCmlerinde fiyatlar farkl\u0131", fix: "T\xFCm dil s\xFCr\xFCmlerindeki fiyatlar\u0131 e\u015Fitleyin; m\xFCmk\xFCnse tek bir kaynaktan al\u0131n." },
   "content.low-text": { title: "Dizine eklenebilir sayfada az metin", fix: "Sayfan\u0131n amac\u0131na hizmet eden i\xE7erik ekleyin, birle\u015Ftirin veya yer tutucu sayfalar\u0131 noindex yap\u0131n." },
   "content.near-duplicate": { title: "Birbirine \xE7ok benzeyen sayfalar", fix: "Benzer sayfalar\u0131 birle\u015Ftirin, farkl\u0131la\u015Ft\u0131r\u0131n veya canonical ile i\u015Faretleyin." },
   "content.cannibalization": { title: "Ayn\u0131 konuyu hedefleyen sayfalar", fix: "Her sayfan\u0131n niyetini ayr\u0131\u015Ft\u0131r\u0131n veya tek, daha g\xFC\xE7l\xFC bir sayfada birle\u015Ftirin." },
@@ -39771,6 +39875,7 @@ var RULES_TR = {
   "links.broken-internal": { title: "\u0130\xE7 ba\u011Flant\u0131lar 4xx sayfalara gidiyor", fix: "Ba\u011Flant\u0131lar\u0131 do\u011Fru canl\u0131 URL ile g\xFCncelleyin veya ta\u015F\u0131nan i\xE7erik i\xE7in 301 y\xF6nlendirme ekleyin." },
   "links.broken-external": { title: "D\u0131\u015F ba\u011Flant\u0131lar ula\u015F\u0131lamayan veya 4xx/5xx sayfalara gidiyor", fix: "K\u0131r\u0131k d\u0131\u015F ba\u011Flant\u0131lar\u0131 g\xFCncelleyin veya kald\u0131r\u0131n." },
   "links.uncrawlable": { title: "Taray\u0131c\u0131lar\u0131n izleyemedi\u011Fi ba\u011Flant\u0131lar", fix: 'Gezinmeyi <a href="/yol">\u2026</a> olarak olu\u015Fturun; JS t\u0131klama i\u015Fleyicilerini a\u015Famal\u0131 iyile\u015Ftirme olarak tutun.' },
+  "links.contact-mismatch": { title: "Telefon veya e-posta ba\u011Flant\u0131s\u0131, yazandan farkl\u0131 bir yere gidiyor", fix: "G\xF6r\xFCnen ileti\u015Fim bilgisi ile ba\u011Flant\u0131n\u0131n hedefini her sayfada ve her dilde ayn\u0131 yap\u0131n." },
   "links.empty-anchor": { title: "Ba\u011Flant\u0131 metni olmayan i\xE7 ba\u011Flant\u0131lar", fix: "A\xE7\u0131klay\u0131c\u0131 ba\u011Flant\u0131 metni veya ba\u011Flant\u0131l\u0131 g\xF6rsellerde alt \xF6zniteli\u011Fi ekleyin." },
   "redirect.chain": { title: "Y\xF6nlendirme zincirleri (birden fazla ad\u0131m)", fix: "\u0130lk URL\u2019yi (ve i\xE7 ba\u011Flant\u0131lar\u0131) do\u011Frudan nihai hedefe y\xF6nlendirin." },
   "redirect.loop": { title: "Y\xF6nlendirme d\xF6ng\xFCs\xFC veya \xE7ok fazla y\xF6nlendirme", fix: "Y\xF6nlendirme kurallar\u0131n\u0131 zincir 200 d\xF6nd\xFCren bir sayfada bitecek \u015Fekilde d\xFCzeltin." },
@@ -41578,6 +41683,7 @@ var IMPLEMENTED_RULES = /* @__PURE__ */ new Set([
   "links.broken-external",
   "links.uncrawlable",
   "links.empty-anchor",
+  "links.contact-mismatch",
   "links.internal-opportunity",
   "redirect.chain",
   "redirect.loop",
@@ -41660,6 +41766,7 @@ var IMPLEMENTED_RULES = /* @__PURE__ */ new Set([
   "geo.citations-unmeasured",
   // content / architecture
   "content.low-text",
+  "content.price-differs",
   "content.near-duplicate",
   "content.cannibalization",
   "url.underscores",

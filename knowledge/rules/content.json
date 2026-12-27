@@ -26,6 +26,29 @@
       "exceptions": "Contact, login, app and media pages are naturally short."
     },
     {
+      "id": "content.price-differs",
+      "title": "Prices differ between the language versions of a page",
+      "category": "content",
+      "severity": "high",
+      "confidence": "heuristic",
+      "engines": [
+        "all"
+      ],
+      "description": "Two pages connected by hreflang show as many prices in the same currency, most of them equal, but at least one amount is different. Usually one version was not updated.",
+      "fix": "Bring the prices of all language versions in line, ideally from one source.",
+      "verify": "Open both versions side by side.",
+      "exceptions": "Prices that are meant to differ by market in the same currency.",
+      "sources": [
+        {
+          "title": "Google: Creating helpful, reliable, people-first content",
+          "url": "https://developers.google.com/search/docs/fundamentals/creating-helpful-content",
+          "checked": "2026-10-30",
+          "level": "fetched"
+        }
+      ],
+      "status": "active"
+    },
+    {
       "id": "content.near-duplicate",
       "title": "Near-duplicate pages",
       "category": "content",

@@ -147,7 +147,7 @@ Full reference: [docs/cli.md](docs/cli.md).
 
 ## Evidence, not claims
 
-- **92 rules**, each tied to an official source: 72 verified, 18 heuristic, 2 reported as unmeasurable. Run
+- **94 rules**, each tied to an official source: 73 verified, 19 heuristic, 2 reported as unmeasurable. Run
   `searvex rules show <id>` to read one.
 - **Tested** with unit, integration, browser and end-to-end runs. CI runs on Linux, macOS and Windows with Node 20,
   22 and 24 ([quality report](docs/quality.md)).

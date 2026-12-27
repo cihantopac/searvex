@@ -92,6 +92,8 @@ export interface PageRecord {
   contentType: string;
   timingMs: number;
   ttfbMs?: number;
+  /** A slow page is measured again; `ttfbMs` is then the fastest of these. */
+  ttfbSamples?: number[];
   bytes: number;
   truncated: boolean;
   headers: Record<string, string>;
