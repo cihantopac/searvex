@@ -392,6 +392,28 @@
       "status": "active"
     },
     {
+      "id": "links.contact-mismatch",
+      "title": "Phone or e-mail link leads to another contact than it shows",
+      "category": "links",
+      "severity": "high",
+      "confidence": "verified",
+      "engines": [
+        "all"
+      ],
+      "description": "The text of a tel: or mailto: link shows one phone number or address, and the link dials or writes to another. Numbers are compared without spaces, brackets and country prefix.",
+      "fix": "Make the shown contact and the link target the same, on every page and in every language.",
+      "verify": "Tap the link on a phone and compare the number with the text.",
+      "sources": [
+        {
+          "title": "Google: Creating helpful, reliable, people-first content",
+          "url": "https://developers.google.com/search/docs/fundamentals/creating-helpful-content",
+          "checked": "2026-10-30",
+          "level": "fetched"
+        }
+      ],
+      "status": "active"
+    },
+    {
       "id": "redirect.chain",
       "title": "Redirect chains (more than one hop)",
       "category": "crawlability",

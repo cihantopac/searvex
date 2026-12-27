@@ -7,7 +7,7 @@ export const IMPLEMENTED_RULES = new Set<string>([
   // crawlability / links / redirects
   'http.start-url-error', 'robots.unreachable', 'robots.too-large', 'robots.disallow-all', 'robots.crawl-delay-ignored', 'robots.no-sitemap', 'robots.sitemap-unreachable',
   'robots.blocked-sitemap-url', 'http.server-error', 'http.fetch-error', 'links.broken-internal', 'links.broken-external',
-  'links.uncrawlable', 'links.empty-anchor', 'links.internal-opportunity', 'redirect.chain', 'redirect.loop', 'redirect.temporary-internal',
+  'links.uncrawlable', 'links.empty-anchor', 'links.contact-mismatch', 'links.internal-opportunity', 'redirect.chain', 'redirect.loop', 'redirect.temporary-internal',
   'redirect.meta-refresh', 'crawl.deep-pages', 'crawl.sitemap-orphan', 'crawl.facet-explosion', 'pagination.canonical-to-first',
   // indexability
   'index.noindex-in-sitemap', 'index.noindex', 'index.noindex-blocked', 'index.sitemap-non200', 'index.sitemap-non-canonical',
@@ -30,5 +30,5 @@ export const IMPLEMENTED_RULES = new Set<string>([
   'geo.search-bot-blocked', 'geo.ai-search-bot-blocked', 'geo.training-bots', 'geo.snippet-restricted', 'geo.llms-txt',
   'geo.entity-inconsistent', 'geo.answerability', 'geo.citations-unmeasured',
   // content / architecture
-  'content.low-text', 'content.near-duplicate', 'content.cannibalization', 'url.underscores', 'url.session-params',
+  'content.low-text', 'content.price-differs', 'content.near-duplicate', 'content.cannibalization', 'url.underscores', 'url.session-params',
 ]);

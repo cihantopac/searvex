@@ -22,7 +22,15 @@ All notable changes to this project are documented here. The format follows
 - Prompted by field feedback: a launch audit scored 100/100 on a site with six content pages, two of them with
   structured data.
 
+- `links.contact-mismatch`: a phone or e-mail link that leads to another contact than its text shows (high, verified).
+- `content.price-differs`: two language versions of a page show the same number of prices in one currency, most of them equal,
+  and at least one is different (high, heuristic).
+
 ### Changed
+- `lang.locale-adaptive` no longer reports a start URL that only redirects visitors to the address of their language: each
+  language has a URL of its own there, which is what the rule asks for.
+- `perf.slow-ttfb`: up to eight slow pages are measured twice more and the fastest answer counts, so one cold cache is not
+  reported as a slow server.
 - README screenshots re-captured with the readiness strip.
 
 ## [1.6.0] - 2026-11-16

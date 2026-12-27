@@ -1,5 +1,5 @@
 import type { Category, Finding, Severity } from '../core/types.js';
-import { crawl, DEFAULT_CRAWL, type CrawlOptions, type CrawlResult, type Interruption } from '../crawl/crawler.js';
+import { crawl, DEFAULT_CRAWL, type CrawlOptions, type CrawlResult, type Interruption, type PageRecord } from '../crawl/crawler.js';
 import { RunStore } from '../crawl/store.js';
 import { DEFAULT_USER_AGENT, safeFetch, SEARVEX_VERSION } from '../net/fetcher.js';
 import { DEFAULT_POLICY } from '../net/ssrf.js';
@@ -10,7 +10,8 @@ import { applyPreLaunch, asLaunched, emitLaunchNoindex } from './pre-launch.js';
 import { runContentChecks, type ContentReport } from './content.js';
 import { runGeoChecks, type GeoReport, type LlmsTxtStatus } from './geo.js';
 import { buildInventory, type SiteInventory } from './inventory.js';
-import { runRobotsAccessChecks, runTechnicalChecks } from './technical.js';
+import { runRobotsAccessChecks, runTechnicalChecks, SLOW_TTFB_MS } from './technical.js';
+import { runFactChecks } from './facts.js';
 import { prioritise, type TrafficInput } from './priority.js';
 import { checkExternalLinks, type ExternalLinkResult } from './external-links.js';
 import { failingMetrics, queryCrux, type CruxResult } from '../integrations/crux.js';
@@ -232,14 +233,33 @@ async function probeLlmsTxt(origin: string, opts: Pick<CrawlOptions, 'policy' | 
  */
 export async function probeLocaleAdaptive(startUrl: string, opts: Pick<CrawlOptions, 'policy' | 'timeoutMs' | 'userAgent'>, sink: FindingSink): Promise<void> {
   const variants: Array<[string, Record<string, string>]> = [['none', {}], ['en-US', { 'accept-language': 'en-US,en;q=0.9' }], ['de-DE', { 'accept-language': 'de-DE,de;q=0.9' }]];
-  const seen: Array<{ label: string; sig: string; detail: string }> = [];
+  const seen: Array<{ label: string; url: string; sig: string; detail: string }> = [];
   for (const [label, headers] of variants) {
     const res = await safeFetch(startUrl, { ...opts, headers, maxBytes: 2 * 1024 * 1024 });
     if (res.error || res.status !== 200) return; // only compare successful responses
     const f = extractPage(res.body, res.finalUrl);
-    seen.push({ label, sig: [res.finalUrl, f.lang ?? '', f.canonical ?? '', f.title ?? ''].join('|'), detail: `${label}: ${res.finalUrl !== startUrl ? `→ ${res.finalUrl}, ` : ''}lang=${f.lang ?? 'none'}, title="${(f.title ?? '').slice(0, 50)}"` });
+    seen.push({ label, url: res.finalUrl, sig: [f.lang ?? '', f.canonical ?? '', f.title ?? ''].join('|'), detail: `${label}: ${res.finalUrl !== startUrl ? `→ ${res.finalUrl}, ` : ''}lang=${f.lang ?? 'none'}, title="${(f.title ?? '').slice(0, 50)}"` });
   }
-  if (new Set(seen.map((s) => s.sig)).size > 1) sink.emit('lang.locale-adaptive', { url: startUrl, observed: `server responds differently by Accept-Language — ${seen.map((s) => s.detail).join('; ')}` });
+  // A start page that only sends visitors on to /tr/ or /en/ is no problem: each language has an address of its own.
+  const switches = seen.some((a) => seen.some((b) => a.url === b.url && a.sig !== b.sig));
+  if (switches) sink.emit('lang.locale-adaptive', { url: startUrl, observed: `server responds differently by Accept-Language — ${seen.map((s) => s.detail).join('; ')}` });
+}
+
+/** How many slow pages are measured again, and how often. */
+const SLOW_PAGES = 8;
+const SLOW_SAMPLES = 2;
+
+/** One slow answer can be a cold cache or a busy moment: slow pages are asked again and the fastest answer counts. */
+export async function remeasureSlowPages(pages: Iterable<PageRecord>, opts: Pick<CrawlOptions, 'policy' | 'timeoutMs' | 'userAgent'>): Promise<void> {
+  const slow = [...pages].filter((p) => p.status === 200 && !p.redirects.length && (p.ttfbMs ?? 0) > SLOW_TTFB_MS).slice(0, SLOW_PAGES);
+  for (const p of slow) {
+    p.ttfbSamples = [p.ttfbMs!];
+    for (let i = 0; i < SLOW_SAMPLES; i++) {
+      const res = await safeFetch(p.url, { ...opts, maxBytes: 2 * 1024 * 1024 });
+      if (!res.error && res.status === 200 && res.ttfbMs !== undefined) p.ttfbSamples.push(res.ttfbMs);
+    }
+    p.ttfbMs = Math.min(...p.ttfbSamples);
+  }
 }
 
 /** Check http→https and www/non-www consolidation of the homepage. */
@@ -388,9 +408,11 @@ export async function analyzeCrawl(result: CrawlResult, kb: KnowledgeBase, opts:
   if (opts.probes !== false && !interrupted) {
     await probeHostVariants(result.startUrl, netOpts, sink);
     await probeLocaleAdaptive(result.startUrl, netOpts, sink);
+    await remeasureSlowPages(result.pages, netOpts);
     llms = await probeLlmsTxt(result.origin, netOpts);
   }
   runTechnicalChecks(ctx, sink);
+  runFactChecks(ctx, sink);
   if (launch) emitLaunchNoindex(ctx, launch.noindex, sink);
   const geo = runGeoChecks(ctx, sink, llms);
   const content = runContentChecks(ctx, sink);

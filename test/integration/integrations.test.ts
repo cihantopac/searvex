@@ -255,6 +255,40 @@ describe('faceted navigation and pagination', () => {
 });
 
 describe('server-side locale adaptation', () => {
+  it('accepts a start URL that only sends visitors on to the address of their language', async () => {
+    const s = await startServer({
+      '/': (req) => ({ status: 302, headers: { location: String(req.headers['accept-language'] ?? '').startsWith('de') ? '/de/' : '/en/' }, body: '' }),
+      '/en/': { body: page({ lang: 'en', title: 'Home', body: `<h1>Welcome</h1>${text(80)}` }) },
+      '/de/': { body: page({ lang: 'de', title: 'Startseite', body: `<h1>Willkommen</h1>${text(80)}` }) },
+    });
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'searvex-locale-'));
+    try {
+      const { report } = await auditWebsite(s.url + '/', { workspace: ws, crawl: { policy, delayMs: 0, useSitemaps: false } });
+      expect(report.findings.map((x) => x.ruleId)).not.toContain('lang.locale-adaptive');
+    } finally {
+      await s.close();
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  it('names a price that one language version did not follow, and a number that dials another one', async () => {
+    const alt = (base: string) => `<link rel="alternate" hreflang="en" href="${base}/en/"><link rel="alternate" hreflang="tr" href="${base}/tr/">`;
+    const s = await startServer({
+      '/en/': (req) => ({ body: page({ lang: 'en', title: 'Plans', head: alt(`http://${req.headers.host}`), body: `<h1>Plans</h1>${text(80)}<p>Small 299 TL</p><p>Large 599 TL</p><a href="/tr/">Türkçe</a><a href="tel:+905551234567">0555 123 45 76</a>` }) }),
+      '/tr/': (req) => ({ body: page({ lang: 'tr', title: 'Planlar', head: alt(`http://${req.headers.host}`), body: `<h1>Planlar</h1>${text(80)}<p>Küçük 299 TL</p><p>Büyük 499 TL</p><a href="/en/">English</a><a href="tel:+905551234567">0555 123 45 67</a>` }) }),
+    });
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'searvex-facts-'));
+    try {
+      const { report } = await auditWebsite(s.url + '/en/', { workspace: ws, crawl: { policy, delayMs: 0, useSitemaps: false } });
+      const of = (rule: string) => report.findings.find((x) => x.ruleId === rule)?.evidence.map((e) => e.observed);
+      expect(of('content.price-differs')).toEqual([`599 TRY here, 499 TRY on ${s.url}/tr/`]);
+      expect(of('links.contact-mismatch')).toEqual(['shows 0555 123 45 76, but the link leads to +905551234567']);
+    } finally {
+      await s.close();
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
   it('flags a start URL whose content changes with Accept-Language (Googlebot sends none)', async () => {
     const s = await startServer({
       '/': (req) => {
