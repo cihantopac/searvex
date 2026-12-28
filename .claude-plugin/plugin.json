@@ -1,6 +1,6 @@
 {
   "name": "searvex",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Open-source SEO and AI-search (GEO) auditor for websites and repositories: root-cause grouping, a bilingual (EN/TR) report, repair prompts for coding agents and safe code fixes with rollback.",
   "author": { "name": "Cihan Topaç", "url": "https://github.com/cihantopac" },
   "license": "Apache-2.0",
