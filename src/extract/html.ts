@@ -2,6 +2,7 @@ import * as cheerio from 'cheerio/slim';
 import { parse as parseHtml } from 'parse5';
 import { adapter as htmlparser2Adapter } from 'parse5-htmlparser2-tree-adapter';
 import { normalizeUrl } from '../core/url.js';
+import { limitNesting } from './nesting.js';
 
 export interface LinkInfo {
   href: string;
@@ -215,7 +216,7 @@ function collectTypes(node: unknown, out: Set<string>, depth = 0): void {
  * invalid element inside <head> implicitly closes it, moving a later rel=canonical into <body>.
  */
 export function loadHtml(html: string): cheerio.CheerioAPI {
-  const doc = parseHtml(html, { treeAdapter: htmlparser2Adapter, scriptingEnabled: false });
+  const doc = parseHtml(limitNesting(html), { treeAdapter: htmlparser2Adapter, scriptingEnabled: false });
   return cheerio.load(doc as unknown as Parameters<typeof cheerio.load>[0]);
 }
 
@@ -272,8 +273,8 @@ export function extractPage(html: string, pageUrl: string): PageData {
 
   const metaContent = (name: string) =>
     $(`meta[name="${name}" i]`)
-      .map((_, el) => $(el).attr('content') ?? '')
-      .get();
+      .toArray()
+      .map((el) => $(el).attr('content') ?? '');
 
   const metaRobots = metaContent('robots')
     .flatMap((c) => c.split(','))
@@ -297,8 +298,8 @@ export function extractPage(html: string, pageUrl: string): PageData {
   const canonicalOutsideHead = $('body link[rel~="canonical" i]').length;
 
   const hreflang = $('link[rel~="alternate" i][hreflang]')
-    .map((_, el) => ({ lang: ($(el).attr('hreflang') ?? '').trim(), href: normalizeUrl($(el).attr('href') ?? '', base, { stripTracking: false }) ?? '' }))
-    .get()
+    .toArray()
+    .map((el) => ({ lang: ($(el).attr('hreflang') ?? '').trim(), href: normalizeUrl($(el).attr('href') ?? '', base, { stripTracking: false }) ?? '' }))
     .filter((h) => h.lang && h.href);
 
   const headings: PageData['headings'] = [];
@@ -308,16 +309,28 @@ export function extractPage(html: string, pageUrl: string): PageData {
   });
 
   /** Accessible name per WAI-ARIA naming order (aria-labelledby → aria-label → content incl. img alt → title). */
+  let ids: Map<string, string> | undefined;
+  /** Text of the element with this id; the page is searched for ids once, not once per label. */
+  const textOfId = (id: string): string => {
+    if (!ids) {
+      ids = new Map();
+      for (const e of $('[id]').toArray()) {
+        const key = $(e).attr('id')!;
+        if (!ids.has(key)) ids.set(key, collapse($(e).text()).slice(0, 2000));
+      }
+    }
+    return ids.get(id) ?? '';
+  };
   const accessibleName = (el: Parameters<typeof $>[0]): string => {
     const $el = $(el);
     const labelledby = ($el.attr('aria-labelledby') ?? '').split(/\s+/).filter(Boolean);
     if (labelledby.length) {
-      const t = collapse(labelledby.map((id) => $(`[id="${id.replace(/"/g, '')}"]`).text()).join(' '));
+      const t = collapse(labelledby.map(textOfId).join(' '));
       if (t) return t;
     }
     const aria = collapse($el.attr('aria-label') ?? '');
     if (aria) return aria;
-    const content = collapse([$el.text(), ...$el.find('img[alt]').map((_, i) => $(i).attr('alt') ?? '').get()].join(' '));
+    const content = collapse([$el.text(), ...$el.find('img[alt]').toArray().map((i) => $(i).attr('alt') ?? '')].join(' '));
     if (content) return content;
     return collapse($el.attr('title') ?? '');
   };
@@ -333,17 +346,17 @@ export function extractPage(html: string, pageUrl: string): PageData {
     links.push({ href, url, text, rel, internal, uncrawlable });
   });
 
-  const css = cssSizedSelectors($('style').map((_, el) => $(el).text()).get().join('\n'));
+  const css = cssSizedSelectors($('style').toArray().map((el) => $(el).text()).join('\n'));
   const images: ImageInfo[] = $('img')
-    .map((_, el) => ({
+    .toArray()
+    .map((el) => ({
       src: $(el).attr('src') ?? $(el).attr('data-src') ?? '',
       alt: $(el).attr('alt') ?? null,
       width: $(el).attr('width'),
       height: $(el).attr('height'),
       loading: $(el).attr('loading'),
       sizedByLayout: sizedByLayout($(el).attr('style'), $(el).attr('data-nimg'), $(el).attr('class'), $(el).attr('id'), css),
-    }))
-    .get();
+    }));
 
   const jsonLd: JsonLdBlock[] = [];
   $('script[type="application/ld+json" i]').each((_, el) => {
@@ -360,13 +373,13 @@ export function extractPage(html: string, pageUrl: string): PageData {
 
   // itemtype may hold several space-separated type URLs.
   const microdataTypes = $('[itemtype]')
-    .map((_, el) => ($(el).attr('itemtype') ?? '').split(/\s+/).map((t) => t.replace(/\/+$/, '').split(/[/#]/).pop() ?? ''))
-    .get()
+    .toArray()
+    .flatMap((el) => ($(el).attr('itemtype') ?? '').split(/\s+/).map((t) => t.replace(/\/+$/, '').split(/[/#]/).pop() ?? ''))
     .flat()
     .filter(Boolean);
   const rdfaTypes = $('[typeof]')
-    .map((_, el) => ($(el).attr('typeof') ?? '').split(/\s+/).map((t) => t.replace(/^(schema|s):/, '').split(/[/#]/).pop() ?? ''))
-    .get()
+    .toArray()
+    .flatMap((el) => ($(el).attr('typeof') ?? '').split(/\s+/).map((t) => t.replace(/^(schema|s):/, '').split(/[/#]/).pop() ?? ''))
     .flat()
     .filter(Boolean);
 
@@ -391,7 +404,10 @@ export function extractPage(html: string, pageUrl: string): PageData {
   const titleCount = docTitles.length;
 
   // Visible text: drop non-content elements before measuring.
-  const body = $('body').clone();
+  // Queries start at one element: cheerio compares all children of the start element with each other, which takes
+  // minutes on a page with a hundred thousand of them.
+  const boxed = (inner: ReturnType<typeof $>) => $('<div></div>').append(inner) as unknown as ReturnType<typeof $>;
+  const body = boxed($('body').clone());
   // Cloudflare email obfuscation placeholders ("[email protected]") are not page content.
   body.find('.__cf_email__, a[href^="/cdn-cgi/l/email-protection"]').remove();
   // Declarative shadow DOM (<template shadowrootmode>) is rendered content; Google flattens shadow DOM.
@@ -401,7 +417,7 @@ export function extractPage(html: string, pageUrl: string): PageData {
   // Main content excludes repeated chrome (navigation, header, footer) so duplicate and thin-content
   // checks compare what is unique to the page.
   const mainEl = body.find('main, [role="main"]').first();
-  let mainRoot = mainEl.length ? mainEl.clone() : body.find('article').length === 1 ? body.find('article').first().clone() : body.clone();
+  let mainRoot = mainEl.length ? boxed(mainEl.clone()) : body.find('article').length === 1 ? boxed(body.find('article').first().clone()) : body.clone();
   mainRoot.find('nav, header, footer, aside, [role="navigation"], [role="banner"], [role="contentinfo"], form').remove();
   if (!mainEl.length && !mainRoot.text().trim()) mainRoot = body.clone();
   const mainText = visibleText(mainRoot);
@@ -414,8 +430,8 @@ export function extractPage(html: string, pageUrl: string): PageData {
 
   const paraWords = body
     .find('p')
-    .map((_, el) => collapse($(el).text()).split(/\s+/).filter(Boolean).length)
-    .get()
+    .toArray()
+    .map((el) => collapse($(el).text()).split(/\s+/).filter(Boolean).length)
     .filter((n: number) => n > 0);
   const questionHeadings = headings.filter((h) => h.level >= 2 && /\?\s*$|^(how|what|why|when|where|which|who|can|does|is|are|should|nasıl|neden|nedir|ne zaman|hangi|kim)\b/i.test(h.text)).length;
   const ldText = jsonLd.map((b) => b.raw).join(' ');
@@ -429,8 +445,8 @@ export function extractPage(html: string, pageUrl: string): PageData {
     hasAuthor: /"author"/.test(ldText) || $('[rel~="author"],meta[name="author" i],[itemprop="author"]').length > 0,
   };
   const subresources = $('img[src],script[src],link[rel~="stylesheet"][href],iframe[src],source[src],video[src],audio[src]')
-    .map((_, el) => $(el).attr('src') ?? $(el).attr('href') ?? '')
-    .get()
+    .toArray()
+    .map((el) => $(el).attr('src') ?? $(el).attr('href') ?? '')
     .filter(Boolean)
     .slice(0, 500);
 
@@ -448,7 +464,7 @@ export function extractPage(html: string, pageUrl: string): PageData {
     canonicalCount: canonicals.length,
     canonicalOutsideHead,
     hreflang,
-    hreflangRaw: $('link[rel~="alternate" i][hreflang]').map((_, el) => ($(el).attr('href') ?? '').trim()).get(),
+    hreflangRaw: $('link[rel~="alternate" i][hreflang]').toArray().map((el) => ($(el).attr('href') ?? '').trim()),
     hasMetaKeywords: $('meta[name="keywords" i]').length > 0,
     viewport: $('meta[name="viewport" i]').attr('content') ?? null,
     charset: $('meta[charset]').attr('charset') ?? null,
@@ -464,7 +480,7 @@ export function extractPage(html: string, pageUrl: string): PageData {
     textContent: textContent.slice(0, 100000),
     mainText: mainText.slice(0, 100000),
     mainWordCount: countWords(mainText),
-    mainLinkWordCount: countWords(collapse(mainRoot.find('a').map((_, a) => $(a).text()).get().join(' '))),
+    mainLinkWordCount: countWords(collapse(mainRoot.find('a').toArray().map((a) => $(a).text()).join(' '))),
     wordCount,
     scriptCount,
     hasNoscriptContent,

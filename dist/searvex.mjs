@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Searvex 1.6.0 — Apache-2.0 — https://github.com/cihantopac/searvex
+// Searvex 1.7.0 — Apache-2.0 — https://github.com/cihantopac/searvex
 import { createRequire as __searvexCreateRequire } from 'node:module';
 const require = __searvexCreateRequire(import.meta.url);
 var __create = Object.create;
@@ -1124,7 +1124,7 @@ var init_fetcher = __esm({
     "use strict";
     init_proxy();
     init_ssrf();
-    SEARVEX_VERSION = "1.6.0";
+    SEARVEX_VERSION = "1.7.0";
     DEFAULT_USER_AGENT = `Mozilla/5.0 (compatible; SearvexBot/${SEARVEX_VERSION}; +https://github.com/cihantopac/searvex)`;
     DEFAULTS = {
       timeoutMs: 15e3,
@@ -30669,6 +30669,68 @@ var adapter = {
   }
 };
 
+// src/extract/nesting.ts
+var MAX_NESTING = 256;
+var FLAT = new Set(
+  "a area base br col embed hr img input link meta param source track wbr p li dt dd option optgroup tr td th tbody thead tfoot colgroup caption html head body".split(" ")
+);
+var RAW = /* @__PURE__ */ new Set(["script", "style", "textarea", "title", "noembed", "noframes", "iframe", "xmp"]);
+function tagEnd(html3, from) {
+  let quote = "";
+  for (let i = from; i < html3.length; i++) {
+    const c = html3[i];
+    if (quote) {
+      if (c === quote) quote = "";
+    } else if (c === ">") return i;
+    else if ((c === '"' || c === "'") && html3[i - 1] === "=") quote = c;
+  }
+  return html3.length;
+}
+function closeOf(html3, name, from) {
+  for (let i = html3.indexOf("</", from); i >= 0; i = html3.indexOf("</", i + 2)) {
+    if (html3.slice(i + 2, i + 2 + name.length).toLowerCase() === name) return i;
+  }
+  return -1;
+}
+function limitNesting(html3, max = MAX_NESTING) {
+  const kept = [];
+  let copied = 0;
+  let depth = 0;
+  let dropped = 0;
+  let i = html3.indexOf("<");
+  while (i >= 0 && i < html3.length) {
+    if (html3.startsWith("<!--", i)) {
+      const end3 = html3.indexOf("-->", i + 4);
+      if (end3 < 0) break;
+      i = html3.indexOf("<", end3 + 3);
+      continue;
+    }
+    const closing = html3[i + 1] === "/";
+    const name = /^[a-z][^\s/>]*/.exec(html3.slice(i + (closing ? 2 : 1), i + 40).toLowerCase())?.[0];
+    if (!name) {
+      i = html3.indexOf("<", i + 1);
+      continue;
+    }
+    const end2 = tagEnd(html3, i + 1);
+    if (!closing && RAW.has(name)) {
+      const close = closeOf(html3, name, end2);
+      if (close < 0) break;
+      i = html3.indexOf("<", tagEnd(html3, close) + 1);
+      continue;
+    }
+    if (!FLAT.has(name)) {
+      const drop = closing ? dropped > 0 : depth >= max;
+      if (drop) {
+        kept.push(html3.slice(copied, i));
+        copied = end2 + 1;
+        dropped += closing ? -1 : 1;
+      } else depth = closing ? Math.max(0, depth - 1) : depth + 1;
+    }
+    i = html3.indexOf("<", end2 + 1);
+  }
+  return kept.length ? kept.join("") + html3.slice(copied) : html3;
+}
+
 // src/extract/html.ts
 var FIXED_LENGTH = /^-?\d*\.?\d+(px|rem|em|ch|vw|vh|vmin|vmax|cm|mm|in|pt)$/;
 function boxDecl(decls) {
@@ -30744,7 +30806,7 @@ function collectTypes(node, out, depth = 0) {
   for (const [k, v] of Object.entries(obj)) if (k !== "@context") collectTypes(v, out, depth + 1);
 }
 function loadHtml(html3) {
-  const doc = parse6(html3, { treeAdapter: adapter, scriptingEnabled: false });
+  const doc = parse6(limitNesting(html3), { treeAdapter: adapter, scriptingEnabled: false });
   return load(doc);
 }
 function stableClass(c) {
@@ -30790,7 +30852,7 @@ function extractPage(html3, pageUrl) {
   const baseHref = $2("base[href]").attr("href");
   const base = baseHref && normalizeUrl(baseHref, pageUrl) || pageUrl;
   const origin = new URL(pageUrl).hostname.replace(/^www\./, "");
-  const metaContent = (name) => $2(`meta[name="${name}" i]`).map((_, el) => $2(el).attr("content") ?? "").get();
+  const metaContent = (name) => $2(`meta[name="${name}" i]`).toArray().map((el) => $2(el).attr("content") ?? "");
   const metaRobots = metaContent("robots").flatMap((c) => c.split(",")).map((d) => d.trim().toLowerCase()).filter(Boolean);
   const botRobots = {};
   $2("meta[name]").each((_, el) => {
@@ -30802,22 +30864,33 @@ function extractPage(html3, pageUrl) {
   const canonicals = $2('head link[rel~="canonical" i]');
   const canonicalHref = canonicals.first().attr("href");
   const canonicalOutsideHead = $2('body link[rel~="canonical" i]').length;
-  const hreflang = $2('link[rel~="alternate" i][hreflang]').map((_, el) => ({ lang: ($2(el).attr("hreflang") ?? "").trim(), href: normalizeUrl($2(el).attr("href") ?? "", base, { stripTracking: false }) ?? "" })).get().filter((h) => h.lang && h.href);
+  const hreflang = $2('link[rel~="alternate" i][hreflang]').toArray().map((el) => ({ lang: ($2(el).attr("hreflang") ?? "").trim(), href: normalizeUrl($2(el).attr("href") ?? "", base, { stripTracking: false }) ?? "" })).filter((h) => h.lang && h.href);
   const headings = [];
   $2("h1,h2,h3,h4,h5,h6").each((_, el) => {
     const chrome = $2(el).closest('header, nav, footer, aside, [role="navigation"], [role="banner"], [role="contentinfo"]').length > 0;
     headings.push({ level: Number(el.tagName.slice(1)), text: collapse($2(el).text()).slice(0, 300), ...chrome ? { chrome } : {} });
   });
+  let ids;
+  const textOfId = (id) => {
+    if (!ids) {
+      ids = /* @__PURE__ */ new Map();
+      for (const e of $2("[id]").toArray()) {
+        const key = $2(e).attr("id");
+        if (!ids.has(key)) ids.set(key, collapse($2(e).text()).slice(0, 2e3));
+      }
+    }
+    return ids.get(id) ?? "";
+  };
   const accessibleName = (el) => {
     const $el = $2(el);
     const labelledby = ($el.attr("aria-labelledby") ?? "").split(/\s+/).filter(Boolean);
     if (labelledby.length) {
-      const t = collapse(labelledby.map((id) => $2(`[id="${id.replace(/"/g, "")}"]`).text()).join(" "));
+      const t = collapse(labelledby.map(textOfId).join(" "));
       if (t) return t;
     }
     const aria = collapse($el.attr("aria-label") ?? "");
     if (aria) return aria;
-    const content = collapse([$el.text(), ...$el.find("img[alt]").map((_, i) => $2(i).attr("alt") ?? "").get()].join(" "));
+    const content = collapse([$el.text(), ...$el.find("img[alt]").toArray().map((i) => $2(i).attr("alt") ?? "")].join(" "));
     if (content) return content;
     return collapse($el.attr("title") ?? "");
   };
@@ -30832,15 +30905,15 @@ function extractPage(html3, pageUrl) {
     if (url) internal = new URL(url).hostname.replace(/^www\./, "") === origin;
     links.push({ href, url, text: text4, rel: rel2, internal, uncrawlable });
   });
-  const css2 = cssSizedSelectors($2("style").map((_, el) => $2(el).text()).get().join("\n"));
-  const images = $2("img").map((_, el) => ({
+  const css2 = cssSizedSelectors($2("style").toArray().map((el) => $2(el).text()).join("\n"));
+  const images = $2("img").toArray().map((el) => ({
     src: $2(el).attr("src") ?? $2(el).attr("data-src") ?? "",
     alt: $2(el).attr("alt") ?? null,
     width: $2(el).attr("width"),
     height: $2(el).attr("height"),
     loading: $2(el).attr("loading"),
     sizedByLayout: sizedByLayout($2(el).attr("style"), $2(el).attr("data-nimg"), $2(el).attr("class"), $2(el).attr("id"), css2)
-  })).get();
+  }));
   const jsonLd = [];
   $2('script[type="application/ld+json" i]').each((_, el) => {
     const raw = $2(el).text().trim();
@@ -30853,8 +30926,8 @@ function extractPage(html3, pageUrl) {
       jsonLd.push({ raw: raw.slice(0, 2e3), data: null, error: e.message, types: [] });
     }
   });
-  const microdataTypes = $2("[itemtype]").map((_, el) => ($2(el).attr("itemtype") ?? "").split(/\s+/).map((t) => t.replace(/\/+$/, "").split(/[/#]/).pop() ?? "")).get().flat().filter(Boolean);
-  const rdfaTypes = $2("[typeof]").map((_, el) => ($2(el).attr("typeof") ?? "").split(/\s+/).map((t) => t.replace(/^(schema|s):/, "").split(/[/#]/).pop() ?? "")).get().flat().filter(Boolean);
+  const microdataTypes = $2("[itemtype]").toArray().flatMap((el) => ($2(el).attr("itemtype") ?? "").split(/\s+/).map((t) => t.replace(/\/+$/, "").split(/[/#]/).pop() ?? "")).flat().filter(Boolean);
+  const rdfaTypes = $2("[typeof]").toArray().flatMap((el) => ($2(el).attr("typeof") ?? "").split(/\s+/).map((t) => t.replace(/^(schema|s):/, "").split(/[/#]/).pop() ?? "")).flat().filter(Boolean);
   const openGraph = {};
   $2('meta[property^="og:" i]').each((_, el) => {
     openGraph[($2(el).attr("property") ?? "").toLowerCase()] = $2(el).attr("content") ?? "";
@@ -30871,13 +30944,14 @@ function extractPage(html3, pageUrl) {
   const docTitles = $2("title").filter((_, el) => $2(el).closest("svg").length === 0);
   const titles = docTitles.first();
   const titleCount = docTitles.length;
-  const body = $2("body").clone();
+  const boxed = (inner) => $2("<div></div>").append(inner);
+  const body = boxed($2("body").clone());
   body.find('.__cf_email__, a[href^="/cdn-cgi/l/email-protection"]').remove();
   body.find("script,style,noscript,svg,iframe").remove();
   body.find("template").not("[shadowrootmode],[shadowroot]").remove();
   const textContent2 = visibleText(body);
   const mainEl = body.find('main, [role="main"]').first();
-  let mainRoot = mainEl.length ? mainEl.clone() : body.find("article").length === 1 ? body.find("article").first().clone() : body.clone();
+  let mainRoot = mainEl.length ? boxed(mainEl.clone()) : body.find("article").length === 1 ? boxed(body.find("article").first().clone()) : body.clone();
   mainRoot.find('nav, header, footer, aside, [role="navigation"], [role="banner"], [role="contentinfo"], form').remove();
   if (!mainEl.length && !mainRoot.text().trim()) mainRoot = body.clone();
   const mainText = visibleText(mainRoot);
@@ -30886,7 +30960,7 @@ function extractPage(html3, pageUrl) {
   const hasMountNode = $2("#root,#app,#__next,#__nuxt,[data-reactroot],app-root").length > 0;
   const likelyClientRendered = wordCount < 50 && scriptCount > 0 && hasMountNode;
   const descriptions = metaContent("description");
-  const paraWords = body.find("p").map((_, el) => collapse($2(el).text()).split(/\s+/).filter(Boolean).length).get().filter((n) => n > 0);
+  const paraWords = body.find("p").toArray().map((el) => collapse($2(el).text()).split(/\s+/).filter(Boolean).length).filter((n) => n > 0);
   const questionHeadings = headings.filter((h) => h.level >= 2 && /\?\s*$|^(how|what|why|when|where|which|who|can|does|is|are|should|nasıl|neden|nedir|ne zaman|hangi|kim)\b/i.test(h.text)).length;
   const ldText = jsonLd.map((b) => b.raw).join(" ");
   const structure = {
@@ -30898,7 +30972,7 @@ function extractPage(html3, pageUrl) {
     hasPublishedDate: $2("time[datetime]").length > 0 || /"datePublished"|"dateModified"/.test(ldText) || $2('meta[property="article:published_time"]').length > 0,
     hasAuthor: /"author"/.test(ldText) || $2('[rel~="author"],meta[name="author" i],[itemprop="author"]').length > 0
   };
-  const subresources = $2('img[src],script[src],link[rel~="stylesheet"][href],iframe[src],source[src],video[src],audio[src]').map((_, el) => $2(el).attr("src") ?? $2(el).attr("href") ?? "").get().filter(Boolean).slice(0, 500);
+  const subresources = $2('img[src],script[src],link[rel~="stylesheet"][href],iframe[src],source[src],video[src],audio[src]').toArray().map((el) => $2(el).attr("src") ?? $2(el).attr("href") ?? "").filter(Boolean).slice(0, 500);
   return {
     url: pageUrl,
     lang: $2("html").attr("lang")?.trim() || null,
@@ -30913,7 +30987,7 @@ function extractPage(html3, pageUrl) {
     canonicalCount: canonicals.length,
     canonicalOutsideHead,
     hreflang,
-    hreflangRaw: $2('link[rel~="alternate" i][hreflang]').map((_, el) => ($2(el).attr("href") ?? "").trim()).get(),
+    hreflangRaw: $2('link[rel~="alternate" i][hreflang]').toArray().map((el) => ($2(el).attr("href") ?? "").trim()),
     hasMetaKeywords: $2('meta[name="keywords" i]').length > 0,
     viewport: $2('meta[name="viewport" i]').attr("content") ?? null,
     charset: $2("meta[charset]").attr("charset") ?? null,
@@ -30929,7 +31003,7 @@ function extractPage(html3, pageUrl) {
     textContent: textContent2.slice(0, 1e5),
     mainText: mainText.slice(0, 1e5),
     mainWordCount: countWords(mainText),
-    mainLinkWordCount: countWords(collapse(mainRoot.find("a").map((_, a) => $2(a).text()).get().join(" "))),
+    mainLinkWordCount: countWords(collapse(mainRoot.find("a").toArray().map((a) => $2(a).text()).join(" "))),
     wordCount,
     scriptCount,
     hasNoscriptContent,

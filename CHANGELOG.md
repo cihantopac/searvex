@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-28
+
+Two rules about facts that contradict each other, a search-readiness strip and two sharper rules. Release notes:
+[docs/release-notes-1.7.0.md](docs/release-notes-1.7.0.md).
+
 ### Added
 - **Search readiness** on the report overview, separate from the health score. A score of 100 means no defects were
   found, not that the site is ready for search. Three signals now sit under the key numbers:
@@ -25,6 +30,13 @@ All notable changes to this project are documented here. The format follows
 - `links.contact-mismatch`: a phone or e-mail link that leads to another contact than its text shows (high, verified).
 - `content.price-differs`: two language versions of a page show the same number of prices in one currency, most of them equal,
   and at least one is different (high, heuristic).
+
+### Security
+- A page can no longer stop an audit with its shape. Start tags nested deeper than browsers allow are dropped before parsing
+  (a few hundred kilobytes of nested tags crashed the run), and a page with very many elements is read in linear time: 5 MB
+  of links take about 3 seconds, where the time used to grow with the square of their number. This also keeps documents away
+  from the open advisories of `domutils` and `css-what` about deep and wide input; the parser library accepts no fixed
+  version yet.
 
 ### Changed
 - `lang.locale-adaptive` no longer reports a start URL that only redirects visitors to the address of their language: each
